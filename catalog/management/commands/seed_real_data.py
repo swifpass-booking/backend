@@ -295,6 +295,37 @@ def _utc(day, hhmm):
     local = datetime(day.year, day.month, day.day, h, m, tzinfo=KTM_TZ)
     return local.astimezone(ZoneInfo("UTC"))
 
+# Real fares scraped from BusSewa on 2026-11-30/12-01 (lowest seat per bus, both directions pooled):
+# (city, city) sorted -> (25th percentile, median, 90th percentile) in NPR. Routes missing here keep the BUSES estimate.
+BUSSEWA_FARES = {
+    ('Bhairahawa', 'Kathmandu'): (1486, 1486, 1583),  # 59 buses
+    ('Bharatpur', 'Kathmandu'): (805, 856, 1013),  # 16 buses
+    ('Biratnagar', 'Kathmandu'): (2026, 2026, 2451),  # 34 buses
+    ('Birgunj', 'Kathmandu'): (856, 1213, 1413),  # 22 buses
+    ('Butwal', 'Kathmandu'): (1374, 1374, 1583),  # 87 buses
+    ('Butwal', 'Pokhara'): (1147, 1208, 1450),  # 42 buses
+    ('Chitwan', 'Kathmandu'): (863, 1013, 1300),  # 20 buses
+    ('Chitwan', 'Pokhara'): (861, 900, 907),  # 6 buses
+    ('Delhi', 'Kathmandu'): (4839, 4852, 4862),  # 8 buses
+    ('Dhangadhi', 'Kathmandu'): (2214, 3500, 3500),  # 17 buses
+    ('Dharan', 'Kathmandu'): (1912, 2026, 2229),  # 23 buses
+    ('Hetauda', 'Kathmandu'): (654, 654, 810),  # 9 buses
+    ('Itahari', 'Kathmandu'): (2026, 2148, 2330),  # 56 buses
+    ('Janakpur', 'Kathmandu'): (1113, 1199, 1700),  # 38 buses
+    ('Kathmandu', 'Mahendranagar'): (2315, 2518, 3532),  # 5 buses
+    ('Kathmandu', 'Nepalgunj'): (2214, 2709, 2715),  # 31 buses
+    ('Kathmandu', 'Pokhara'): (1150, 1260, 1600),  # 196 buses
+    ('Lumbini', 'Pokhara'): (1409, 1510, 1520),  # 7 buses
+}
+# Coach class -> which point of the route's real fare range it takes: cheapest-ish buses are deluxe, the top end is luxury.
+_FARE_POINT = {"deluxe": 0, "tourist": 1, "ac": 1, "sleeper": 1, "luxury": 2}
+
+
+def real_bus_fare(base, coach, from_city, to_city):
+    """The BusSewa fare for this route and coach class, else the hand-written estimate."""
+    row = BUSSEWA_FARES.get(tuple(sorted((from_city, to_city))))
+    return row[_FARE_POINT[coach]] if row else base
+
 
 class Command(BaseCommand):
     help = "Seed real Nepal-centric operators, routes, fares and events (flights, buses, trains, events)."
@@ -302,6 +333,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--days", type=int, default=30, help="How many days ahead to generate.")
         parser.add_argument("--seed", type=int, default=7)
+        parser.add_argument("--reprice-buses", action="store_true", help="Re-price already seeded future bus trips to the BusSewa fares (run once).")
 
     def handle(self, *args, **opts):
         self.rng = random.Random(opts["seed"])
@@ -316,6 +348,8 @@ class Command(BaseCommand):
         self._flights(DOMESTIC, "dom")
         self._flights(INTL, "intl")
         self._buses()
+        if opts["reprice_buses"]:
+            self._reprice_buses()
         self._trains()
         self._events()
 
@@ -420,11 +454,30 @@ class Command(BaseCommand):
                        "amenities": amenities, "boardingPoint": f.name, "droppingPoint": t.name},
             )
             label = {"luxury": "Luxury A/C", "ac": "A/C", "deluxe": "Deluxe", "tourist": "Tourist", "sleeper": "Sleeper"}[coach]
+            base = real_bus_fare(base, coach, f.city, t.city)
             for day in self.dates:
                 for hhmm in times:
                     price = self._price(base, day, hhmm)
                     self._emit(svc, "bus", _utc(day, hhmm), dur, price, cap, [("DELUXE", label, price, cap, True)],
                                gates_before=20)
+
+    def _reprice_buses(self):
+        """Existing trips are skipped by _emit, so move their prices to the real fares here (same weekend/peak shape)."""
+        n = 0
+        for provider, code, frm, to, dur, base, times, coach, amenities, cap in BUSES:
+            f, t = Place.objects.get(id=f"plc_{frm}"), Place.objects.get(id=f"plc_{to}")
+            real = real_bus_fare(base, coach, f.city, t.city)
+            if real == base:
+                continue
+            svc_id = f"svc_bus_{code.replace('-', '').lower()}"
+            for occ in Occurrence.objects.filter(service_id=svc_id, departs_at__gt=timezone.now()):
+                local = occ.departs_at.astimezone(KTM_TZ)
+                price = self._price(real, local.date(), f"{local:%H:%M}")
+                occ.base_price_minor = price * 100
+                occ.save(update_fields=["base_price_minor"])
+                InventoryZone.objects.filter(occurrence=occ).update(price_minor=price * 100)
+                n += 1
+        self.stdout.write(f"Re-priced {n} bus trips to BusSewa fares.")
 
     def _trains(self):
         for provider, code, number, frm, to, dur, base, times, klass, cap in TRAINS:
@@ -437,7 +490,10 @@ class Command(BaseCommand):
             for day in self.dates:
                 for hhmm in times:
                     price = round(base * (1 + self.rng.uniform(-0.01, 0.01)))
-                    self._emit(svc, "rail", _utc(day, hhmm), dur, price, cap, [(klass.upper()[:6], label, price, cap, True)],
+                    zones = [(klass.upper()[:6], label, price, cap, True)]
+                    if provider == "nepal_railway":  # real fares: general Rs 90, AC about five times that
+                        zones.append(("AC", "AC Class", round(base * 5.3), 40, True))
+                    self._emit(svc, "rail", _utc(day, hhmm), dur, price, cap + (40 if len(zones) > 1 else 0), zones,
                                gates_before=30)
 
     def _events(self):

@@ -166,8 +166,16 @@ def agent_token(request):
 
 
 @require_http_methods(["GET"])
-@require_auth
 def me(request):
+    """Who is signed in. A visitor with no session at all is a normal guest, so that is 200 with no user (a 401 in every guest's console);
+    a session that is present but rejected is still 401."""
+    if not request_token(request)[0]:
+        return JsonResponse({"user": None})
+    return _me(request)
+
+
+@require_auth
+def _me(request):
     return JsonResponse({"user": request.auth_user.to_public_dict()})
 
 

@@ -54,3 +54,9 @@ class SessionCookieTests(TestCase):
         User.objects.update(token_version=99)  # revoke
         res = self.client.post("/v1/carts", {}, content_type="application/json", HTTP_X_GUEST_KEY="g" * 24, **CSRF)
         self.assertEqual(res.status_code, 201)
+
+
+class GuestMeTests(TestCase):
+    def test_no_session_is_a_guest_not_an_error(self):
+        res = self.client_class().get("/v1/auth/me")
+        self.assertEqual((res.status_code, res.json()), (200, {"user": None}))

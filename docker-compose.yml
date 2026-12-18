@@ -74,6 +74,41 @@ services:
       AGENT_CORS_ORIGINS: http://localhost:8088
       TRUSTED_PROXY_HOPS: "1"  # same: nginx appends the real client address to X-Forwarded-For
 
+  # Live market data for the results page and the agent: `docker compose --profile scraper up -d scraper`.
+  scraper:
+    profiles: ["scraper"]
+    build:
+      context: .
+      dockerfile: Dockerfile.scraper
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started  # the backend container runs the migrations
+    environment:
+      DATABASE_URL: postgres://swiftpass:swiftpass@db:5432/swiftpass
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-preview-django-secret-change-me}
+      JWT_SECRET: ${JWT_SECRET:-local-preview-jwt-secret-change-me-0123456789}
+      DJANGO_DEBUG: "1"
+
+  # Weekly refresh of restaurants and sights (OSM, Wikivoyage, Wikipedia, HappyCow). Runs on `up`, but only scrapes scopes
+  # (cities / wiki pages) with no clean run in the last week. Uses the scraper image: HappyCow needs its browser.
+  poi-refresh:
+    build:
+      context: .
+      dockerfile: Dockerfile.scraper
+    command: python manage.py refresh_pois --interval 604800
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started  # the backend container runs the migrations
+    environment:
+      DATABASE_URL: postgres://swiftpass:swiftpass@db:5432/swiftpass
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-preview-django-secret-change-me}
+      JWT_SECRET: ${JWT_SECRET:-local-preview-jwt-secret-change-me-0123456789}
+      DJANGO_DEBUG: "1"
+      FOURSQUARE_API_KEY: ${FOURSQUARE_API_KEY:-}  # optional: without it the Foursquare source is skipped
+
   frontend:
     build:
       context: ../frontend

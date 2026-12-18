@@ -12,7 +12,6 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from accounts.jwt import decode_user, request_token
-from accounts.models import User
 from accounts.throttle import throttle
 from accounts.views import is_valid_email, is_valid_phone
 from catalog import seating
@@ -282,9 +281,13 @@ def create_booking(request):
                     if problem:
                         return error(400, "passport_invalid", f"Traveller {i + 1}: {problem}")
             # Seats other travellers are holding right now are not available; the caller's own holds are.
-            others = Hold.objects.filter(occurrence=occurrence, expires_at__gt=timezone.now())
-            if user:
-                others = others.exclude(user_id=user.id)
+            # "Own" is the account's holds and those of this chat (X-Guest-Key, same length rule as carts): a guest
+            # who held seats in the chat must be able to buy them.
+            key = request.headers.get("X-Guest-Key", "").strip()
+            own = Q(user_id=user.id) if user else Q(pk__in=[])
+            if 16 <= len(key) <= 64:
+                own |= Q(guest_key=key)
+            others = Hold.objects.filter(occurrence=occurrence, expires_at__gt=timezone.now()).exclude(own)
             if occurrence.seats_available() - sum(h.qty for h in others) < n:
                 return error(409, "seat_unavailable", "Not enough seats left.")
 
@@ -302,8 +305,7 @@ def create_booking(request):
                 if zone.is_seated():
                     return error(400, "validation_failed", "That zone has numbered seats: choose seats instead.")
                 zone_others = Hold.objects.filter(zone=zone, expires_at__gt=timezone.now())
-                if user:
-                    zone_others = zone_others.exclude(user_id=user.id)
+                zone_others = zone_others.exclude(own)
                 if zone.capacity - zone.seats_sold - sum(h.qty for h in zone_others) < n:
                     return error(409, "seat_unavailable", "Not enough places left in that zone.")
 
@@ -313,13 +315,13 @@ def create_booking(request):
                 unit_prices = [zone.price_minor] * n
             elif sections:
                 if not chosen:
-                    chosen = seating.pick_default(occurrence, n, ignore_holds_of=user.id if user else None) or []
+                    chosen = seating.pick_default(occurrence, n, ignore_holds_of=own) or []
                     if len(chosen) != n:
                         return error(409, "seat_unavailable", "Not enough seats left together.")
                 if len(chosen) != n or len(set(chosen)) != n:
                     return error(400, "validation_failed", "Choose one distinct seat per traveller.")
                 index = seating.seat_index(sections)
-                taken = seating.taken_labels(occurrence, sections, ignore_holds_of=user.id if user else None)
+                taken = seating.taken_labels(occurrence, sections, ignore_holds_of=own)
                 for label in chosen:
                     if label not in index:
                         return error(400, "validation_failed", f"Seat {label} does not exist on this trip.")
@@ -369,8 +371,7 @@ def create_booking(request):
             Occurrence.objects.filter(pk=occurrence.pk).update(seats_sold=F("seats_sold") + n)
             if zone:
                 InventoryZone.objects.filter(pk=zone.pk).update(seats_sold=F("seats_sold") + n)
-            if user:  # the traveller is buying: their holds on this trip are used up
-                Hold.objects.filter(occurrence=occurrence, user_id=user.id).delete()
+            Hold.objects.filter(own, occurrence=occurrence).delete()  # the traveller is buying: their holds on this trip are used up
     except IntegrityError:
         # Concurrent retry with the same Idempotency-Key lost the race.
         replay = _replay(idem, order, restart=False)

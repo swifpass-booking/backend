@@ -4,6 +4,7 @@ import json
 import os
 import urllib.request
 import uuid
+from unittest import skipUnless
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -25,16 +26,9 @@ def _reachable():
         return False
 
 
+@skipUnless(URL and _reachable(), "set OPENFGA_TEST_URL to a running OpenFGA to run these tests")  # a SkipTest raised inside setUpClass leaves Django's class transaction open and breaks every later test class
 @override_settings(OPENFGA_API_URL=URL, OPENFGA_API_TOKEN="", OPENFGA_STORE_ID="")
 class OpenFGARoleTests(TestCase):
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        if not URL or not _reachable():
-            from unittest import SkipTest
-
-            raise SkipTest("set OPENFGA_TEST_URL to a running OpenFGA to run these tests")
-
     def setUp(self):
         authz._store_id = None
         self._override = override_settings(OPENFGA_STORE_NAME=f"test-{uuid.uuid4().hex[:8]}")

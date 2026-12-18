@@ -26,4 +26,6 @@ urlpatterns = [
     path("v1/", include("carts.urls")),
     path("v1/", include("adminapi.urls")),
     path("v1/", include("scanning.urls")),
+    path("v1/", include("live.urls")),
+    path("v1/", include("mining.urls")),
 ]

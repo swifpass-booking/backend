@@ -1,0 +1,13 @@
+# Live-data scraper (Scrapling + Chromium) for the `mining` app. Separate from the API image: the browser is ~1 GB.
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && scrapling install
+
+COPY . .
+# shortcut: runs as root because Chromium's system libraries are installed by `scrapling install`; drop to a user when this leaves a laptop.
+# One process per source so a slow site does not hold up the others (each runs its own browser).
+CMD ["sh", "-c", "for s in google sasto yeti,shree; do python manage.py mine_flights --sources $s --interval 900 & done; python manage.py mine_services --interval 900 & wait"]

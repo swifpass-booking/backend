@@ -1,3 +1,5 @@
+import zlib
+
 from django.db import models
 
 # Platform service fee, applied on top of price_minor when quoting an offer or
@@ -40,12 +42,13 @@ class Provider(models.Model):
     id = models.CharField(primary_key=True, max_length=32)
     legal_name = models.CharField(max_length=255)
     display_name = models.CharField(max_length=255)
+    display_name_ne = models.CharField(max_length=255, null=True, blank=True)  # Devanagari name, for Nepali replies and speech
     modes = models.JSONField(default=list)
     adapter_key = models.CharField(max_length=50)
     is_self_serve = models.BooleanField(default=False)
 
     def to_dict(self):
-        return {"id": self.id, "displayName": self.display_name, "isSelfServe": self.is_self_serve}
+        return {"id": self.id, "displayName": self.display_name, "displayNameNe": self.display_name_ne, "isSelfServe": self.is_self_serve}
 
     def __str__(self):
         return self.display_name
@@ -57,6 +60,7 @@ class Service(models.Model):
     mode = models.CharField(max_length=10)
     code = models.CharField(max_length=30, null=True, blank=True)
     title = models.CharField(max_length=255)
+    title_ne = models.CharField(max_length=255, null=True, blank=True)  # Devanagari title (events), for Nepali replies and speech
     origin_place = models.ForeignKey(Place, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     dest_place = models.ForeignKey(Place, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     venue_place = models.ForeignKey(Place, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -102,6 +106,8 @@ class Occurrence(models.Model):
             details.setdefault("cabin", "economy")
             details.setdefault("baggageKg", 20)
             details.setdefault("stops", 0)
+            # shortcut: placeholder rule (no real fare rules mined), about half the flights; set attributes["refundable"] to override
+            details.setdefault("refundable", zlib.crc32(service.id.encode()) % 2 == 0)
         elif self.mode == "bus":
             details.setdefault("coachType", "deluxe")
             details.setdefault("boardingPoint", service.origin_place.name if service.origin_place else "")
@@ -136,6 +142,7 @@ class Occurrence(models.Model):
             "mode": self.mode,
             "provider": service.provider.to_dict(),
             "title": service.title,
+            "titleNe": service.title_ne,
             "origin": service.origin_place.to_dict() if service.origin_place else None,
             "destination": service.dest_place.to_dict() if service.dest_place else None,
             "venue": service.venue_place.to_dict() if service.venue_place else None,

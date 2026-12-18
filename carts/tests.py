@@ -37,3 +37,11 @@ class GuestCartTests(TestCase):
     def test_no_identity_is_rejected(self):
         self.assertEqual(self.post("/holds", {"occurrenceId": "occ_1", "zoneId": "z1"}, key=None).status_code, 401)
         self.assertEqual(self.post("/holds", {"occurrenceId": "occ_1", "zoneId": "z1"}, key="short").status_code, 401)
+
+    def test_guest_can_buy_the_places_their_own_chat_holds(self):
+        self.assertEqual(self.post("/holds", {"occurrenceId": "occ_1", "zoneId": "z1", "qty": 5}).status_code, 201)
+        booking = {"offer": {"occurrenceId": "occ_1"}, "names": ["Test Guest"], "phone": "+9779841000000", "payment": "card",
+                   "card": {"number": "4242424242424242", "expiry": "12/40", "cvc": "123"}, "total": {"amount": 105000, "currency": "NPR"}, "zoneId": "z1"}
+        self.assertEqual(self.post("/bookings", booking, key="b" * 32).status_code, 409)  # someone else's hold still counts
+        res = self.post("/bookings", booking)
+        self.assertEqual(res.status_code, 201, res.content)

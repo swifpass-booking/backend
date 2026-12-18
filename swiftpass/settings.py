@@ -73,6 +73,8 @@ INSTALLED_APPS = [
     "carts",
     "adminapi",
     "scanning",
+    "live",
+    "mining",
 ]
 
 MIDDLEWARE = [

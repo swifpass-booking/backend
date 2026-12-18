@@ -110,6 +110,7 @@ class SeatSelectionTests(TestCase):
         self.assertEqual(sorted(t["seatLabel"] for t in res.json()["tickets"]), ["1A", "1B"])
 
 
+@override_settings(DEMO_INSTANT_PAYMENT=False)  # the compose preview turns it on; these tests are about it being off
 class PaymentBypassTests(TestCase):
     def setUp(self):
         provider = Provider.objects.create(id="p1", legal_name="P", display_name="P", adapter_key="x")

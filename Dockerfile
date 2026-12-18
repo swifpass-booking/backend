@@ -1,4 +1,4 @@
-# Swiftpass API (Django + gunicorn). Runs on any container host; set DATABASE_URL,
+# Swiftpass API (Django + uvicorn). Runs on any container host; set DATABASE_URL,
 # DJANGO_SECRET_KEY, JWT_SECRET and DJANGO_ALLOWED_HOSTS (see .env.example).
 FROM python:3.13-slim
 

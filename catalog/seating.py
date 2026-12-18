@@ -159,7 +159,7 @@ def labels_of(sections):
 
 def taken_labels(occurrence, sections, ignore_holds_of=None):
     """{label: state} where state is 'sold' (booked or sold before seat tracking) or 'held'.
-    `ignore_holds_of`: a user id whose own holds do not count (they are about to book them)."""
+    `ignore_holds_of`: a Q matching the buyer's own holds, which do not count (they are about to book them)."""
     from bookings.models import Passenger
     from carts.models import Hold
 
@@ -185,7 +185,7 @@ def taken_labels(occurrence, sections, ignore_holds_of=None):
     now = timezone.now()
     holds = Hold.objects.filter(occurrence=occurrence, expires_at__gt=now)
     if ignore_holds_of:
-        holds = holds.exclude(user_id=ignore_holds_of)
+        holds = holds.exclude(ignore_holds_of)
     for hold in holds:
         for label in hold.seat_labels or []:
             state.setdefault(label, "held")

@@ -51,6 +51,30 @@ services:
       - key: KHALTI_SECRET_KEY
         sync: false
 
+  # Weekly refresh of restaurants and sights. A background worker has no free plan on Render. HappyCow needs a browser, which
+  # this plain Python build lacks: it logs an error per city and is skipped, the other sources still refresh. For HappyCow,
+  # deploy backend/Dockerfile.scraper as a Docker worker instead.
+  - type: worker
+    name: swiftpass-poi-refresh
+    runtime: python
+    plan: starter
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: python manage.py refresh_pois --interval 604800
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.9
+      - key: DATABASE_URL
+        fromDatabase:
+          name: swiftpass-db
+          property: connectionString
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FOURSQUARE_API_KEY  # optional: ratings, price level and photos from Foursquare
+        sync: false
+
   # NOTE: /agent/ws/voice is a websocket. Verify Render's static-site rewrite passes the upgrade after
   # deploy; if not, serve the web app from frontend/Dockerfile (its nginx forwards websockets).
   # Voice/text booking concierge (model repo). Groq serves both the LLM and
@@ -65,8 +89,8 @@ services:
     rootDir: agent-project
     buildCommand: pip install -r requirements-server.txt
     # No --proxy-headers: uvicorn would replace the caller's address with the first (spoofable) X-Forwarded-For entry.
-    # server.py reads the address itself, taking the TRUSTED_PROXY_HOPS-th entry from the right.
-    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --no-proxy-headers
+    # swiftpass_agent/server/security.py reads the address itself, taking the TRUSTED_PROXY_HOPS-th entry from the right.
+    startCommand: uvicorn swiftpass_agent.server:app --host 0.0.0.0 --port $PORT --no-proxy-headers
     envVars:
       - key: PYTHON_VERSION
         value: 3.13.9

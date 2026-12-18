@@ -11,12 +11,12 @@ class PlaceAdmin(admin.ModelAdmin):
 
 @admin.register(Provider)
 class ProviderAdmin(admin.ModelAdmin):
-    list_display = ("id", "display_name", "modes", "is_self_serve")
+    list_display = ("id", "display_name", "display_name_ne", "modes", "is_self_serve")
 
 
 @admin.register(Service)
 class ServiceAdmin(admin.ModelAdmin):
-    list_display = ("id", "title", "mode", "provider")
+    list_display = ("id", "title", "title_ne", "mode", "provider")
     list_filter = ("mode",)
 
 
