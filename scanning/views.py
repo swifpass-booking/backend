@@ -1,3 +1,5 @@
+import hashlib
+
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -213,3 +215,28 @@ def history(request):
         qs = qs.filter(occurrence_id=occurrence_id)
 
     return JsonResponse({"scans": [e.to_dict() for e in qs[:limit]]})
+
+
+@require_http_methods(["GET"])
+@require_staff
+def manifest(request):
+    """One event's tickets for a gate to keep, so it can admit with no signal. Codes are sent hashed:
+    the list can check a QR shown to it but cannot be used to make one."""
+    occurrence_id = request.GET.get("occurrenceId") or ""
+    if not authz.can_scan(request.admin_user.id, occurrence_id):
+        return error(403, "forbidden", "You cannot view this event.")
+    tickets = Ticket.objects.filter(occurrence_id=occurrence_id).select_related("passenger", "booking__zone")
+    return JsonResponse(
+        {
+            "tickets": [
+                {
+                    "hash": hashlib.sha256(t.code.encode()).hexdigest(),
+                    "passengerName": t.passenger.full_name,
+                    "seatLabel": t.seat_label,
+                    "zoneLabel": t.booking.zone.label if t.booking.zone_id else None,
+                    "status": t.status,
+                }
+                for t in tickets
+            ]
+        }
+    )

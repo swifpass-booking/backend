@@ -88,6 +88,9 @@ class Occurrence(models.Model):
     capacity = models.IntegerField()
     seats_sold = models.IntegerField(default=0)
     provider_ref = models.CharField(max_length=100, null=True, blank=True)
+    delay_alert_at = models.DateTimeField(null=True, blank=True)  # travellers were told it is late: tell them once
+
+    departed_at = models.DateTimeField(null=True, blank=True)  # recorded by staff as it happens, never edited
 
     def seats_available(self):
         return max(self.capacity - self.seats_sold, 0)
@@ -140,6 +143,7 @@ class Occurrence(models.Model):
             "offerId": offer_id or f"ofr_{self.id}",
             "occurrenceId": self.id,
             "mode": self.mode,
+            "serviceId": service.id,
             "provider": service.provider.to_dict(),
             "title": service.title,
             "titleNe": service.title_ne,
@@ -239,3 +243,28 @@ class RouteCache(models.Model):
     distance_km = models.FloatField()
     duration_min = models.FloatField()
     fetched_at = models.DateTimeField(auto_now_add=True)
+
+
+class ServicePhoto(models.Model):
+    """A real photo of the vehicle or room, uploaded by the company. Kept in the database: a handful per service."""
+
+    service = models.ForeignKey(Service, on_delete=models.CASCADE, related_name="photos")
+    data = models.BinaryField()
+    content_type = models.CharField(max_length=20)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Waitlist(models.Model):
+    """"Tell me when there is room": emailed once, when a matching trip opens seats."""
+
+    email = models.EmailField()
+    mode = models.CharField(max_length=10)
+    from_city = models.CharField(max_length=100, blank=True, default="")
+    to_city = models.CharField(max_length=100, blank=True, default="")
+    date = models.DateField()
+    seats = models.PositiveSmallIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    notified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["email", "mode", "from_city", "to_city", "date"], name="one_wait_per_search")]

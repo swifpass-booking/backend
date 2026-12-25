@@ -18,6 +18,11 @@ services:
       interval: 3s
       retries: 20
 
+  mail:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8025:8025"
+
   openfga-migrate:
     image: openfga/openfga:v1.8.4
     command: migrate
@@ -60,6 +65,12 @@ services:
       DEMO_INSTANT_PAYMENT: "1"  # local preview only: instant-confirm mobile/card bookings, fake Khalti
       FRONTEND_BASE_URL: http://localhost:8088
       ESEWA_PRODUCT_CODE: EPAYTEST
+      # Mail goes to Mailpit (read it at http://localhost:8025). For real delivery set these in backend/.env.
+      EMAIL_HOST: ${EMAIL_HOST:-mail}
+      EMAIL_PORT: ${EMAIL_PORT:-1025}
+      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+      EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-0}
       ADMIN_IDENTIFIER: ${ADMIN_IDENTIFIER:-admin@swiftpass.dev}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     ports:

@@ -81,6 +81,21 @@ def require_staff(view):
     return wrapped
 
 
+def require_company(view):
+    """A company's own staff. Sets request.company_ids; views must filter everything by it."""
+
+    @functools.wraps(view)
+    @require_auth
+    def wrapped(request, *args, **kwargs):
+        company_ids = authz.operator_provider_ids(request.auth_user.id)
+        if not company_ids:
+            return error(403, "unauthorised", "Company access required.")
+        request.company_ids = company_ids
+        return view(request, *args, **kwargs)
+
+    return wrapped
+
+
 @csrf_exempt
 @require_http_methods(["POST"])
 @throttle("register", limit=10, window=3600)

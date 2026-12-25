@@ -1,0 +1,12 @@
+# Optional HTTPS on the local network. Make the certificate first (see README, "Phones and HTTPS"):
+#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+services:
+  https:
+    image: nginx:1.27-alpine
+    ports:
+      - "8443:443"
+    volumes:
+      - ./https.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../certs/cert.pem:/certs/cert.pem:ro
+      - ../certs/key.pem:/certs/key.pem:ro
+    depends_on: [frontend]

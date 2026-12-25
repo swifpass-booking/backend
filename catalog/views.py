@@ -177,6 +177,21 @@ def featured(request):
 
 
 
+def _alert_if_late(occ, data):
+    """Email the travellers the first time a GPS fix shows the trip badly late."""
+    from bookings.models import Booking
+    from bookings.notify import notify
+    from live.status import DELAY_WARNING_MIN, delay_minutes
+
+    delay = delay_minutes(occ, data, timezone.now())
+    if delay is None or delay < DELAY_WARNING_MIN:
+        return
+    # The update decides who sends: two fixes arriving together must not mail everyone twice.
+    if Occurrence.objects.filter(pk=occ.pk, delay_alert_at__isnull=True).update(delay_alert_at=timezone.now()):
+        travellers = Booking.objects.filter(occurrence=occ, status="confirmed").select_related("user", "occurrence__service__origin_place")
+        notify(travellers, "delayed", f"It is about {delay} minutes late.")
+
+
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
 def tracking(request, occurrence_id):
@@ -227,4 +242,6 @@ def tracking(request, occurrence_id):
     data = build_tracking(occ)
     if data is None:
         return error(422, "not_trackable", "This trip has no route to show on a map (events are not tracked).")
+    if request.method == "POST":
+        _alert_if_late(occ, data)
     return JsonResponse(data)

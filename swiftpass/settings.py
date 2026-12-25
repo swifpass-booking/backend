@@ -185,6 +185,16 @@ STORAGES = {
 # Khalti has no shared test key: create a sandbox merchant at https://test-admin.khalti.com
 # and export KHALTI_SECRET_KEY (the "Live secret key" shown in that sandbox dashboard).
 FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "https://localhost:5173").rstrip("/")
+# Email alerts. Without EMAIL_HOST, mail is printed to the log instead of sent.
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend" if EMAIL_HOST else "django.core.mail.backends.console.EmailBackend"
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT") or 587)
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "1") == "1"
+EMAIL_TIMEOUT = 5
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Swiftpass <tickets@swiftpass.local>")
+
 ESEWA_PRODUCT_CODE = os.environ.get("ESEWA_PRODUCT_CODE", "EPAYTEST" if DEBUG else "")
 ESEWA_SECRET_KEY = os.environ.get("ESEWA_SECRET_KEY", "8gBm/:&EnhH.1/q" if DEBUG else "")
 ESEWA_FORM_URL = os.environ.get("ESEWA_FORM_URL", "https://rc-epay.esewa.com.np/api/epay/main/v2/form")
@@ -211,6 +221,6 @@ OPENFGA_API_TOKEN = os.environ.get("OPENFGA_API_TOKEN", "")
 OPENFGA_STORE_ID = os.environ.get("OPENFGA_STORE_ID", "")
 OPENFGA_STORE_NAME = os.environ.get("OPENFGA_STORE_NAME", "swiftpass")
 
-# Local demos only: lets mobile/card bookings confirm and issue tickets without a real payment, and
+# Local demos only: lets card and mobile Fonepay bookings confirm and issue tickets without a real payment, and
 # fakes Khalti. Needs DEBUG too, so a production deploy cannot turn it on by env var alone.
 DEMO_INSTANT_PAYMENT = DEBUG and os.environ.get("DEMO_INSTANT_PAYMENT") == "1"

@@ -1,3 +1,4 @@
+from functools import partial
 import logging
 import re
 import secrets
@@ -15,13 +16,16 @@ from accounts.jwt import decode_user, request_token
 from accounts.throttle import throttle
 from accounts.views import is_valid_email, is_valid_phone
 from catalog import seating
+from catalog.listing import alert_waitlist
 from catalog.models import PLATFORM_FEE_RATE, InventoryZone, Occurrence
 from swiftpass.http import error, parse_body
 
 from carts.models import Hold
 
 from . import gateways
-from .models import Booking, Passenger, Ticket
+from . import rescue, split
+from .notify import notify
+from .models import Booking, Passenger, SharePayment, Ticket
 
 log = logging.getLogger(__name__)
 
@@ -102,18 +106,22 @@ def _release(booking, new_status="cancelled"):
         if booking.status != "pending_payment":
             return
         booking.status = new_status
-        booking.save(update_fields=["status"])
+        if booking.shares.filter(paid_at__isnull=False).exists():
+            booking.paid_at = timezone.now()  # part of the group had paid: refund due
+        booking.save(update_fields=["status", "paid_at"])
         Occurrence.objects.filter(pk=booking.occurrence_id).update(
             seats_sold=F("seats_sold") - booking.passenger_count
         )
         if booking.zone_id:
             InventoryZone.objects.filter(pk=booking.zone_id).update(seats_sold=F("seats_sold") - booking.passenger_count)
+        transaction.on_commit(partial(alert_waitlist, booking.occurrence_id))
 
 
 def _release_stale_pending(batch=20):
     """Oldest first, a few per call: a burst of abandoned payments must not slow one unlucky request."""
     cutoff = timezone.now() - timedelta(minutes=settings.PENDING_PAYMENT_MINUTES)
-    stale = list(Booking.objects.filter(status="pending_payment", created_at__lt=cutoff).order_by("created_at")[:batch])
+    expired = Q(hold_until__isnull=True, created_at__lt=cutoff) | Q(hold_until__lt=timezone.now())
+    stale = list(Booking.objects.filter(expired, status="pending_payment").order_by("created_at")[:batch])
     for b in stale:
         _release(b)
     return len(stale)
@@ -174,6 +182,10 @@ def _same_order(booking, occurrence_id, zone_id, count, total_minor, seats):
     )
 
 
+def _split_body(booking):
+    return {**booking.to_dict(), "shares": [s.to_dict() for s in booking.shares.all()]}
+
+
 def _replay(idem, order, restart=True):
     """The answer for a retried request (same Idempotency-Key), or None when the key is new."""
     existing = Booking.objects.filter(idempotency_key=idem).first() if idem else None
@@ -184,6 +196,8 @@ def _replay(idem, order, restart=True):
         return None
     if not _same_order(existing, *order):
         return error(409, "idempotency_conflict", "This checkout changed since it was first submitted. Start it again.")
+    if existing.hold_until:
+        return JsonResponse(_split_body(existing), status=200)
     if existing.status == "pending_payment":
         # A started payment keeps its ref (restarting would orphan it): send the traveller back to that same payment.
         if existing.gateway_info:
@@ -229,7 +243,8 @@ def create_booking(request):
     if payment not in PAYMENT_METHODS:
         return error(400, "validation_failed", "Choose a valid payment method.")
     # The X-Client header only picks the demo path when the server allows it; it never skips payment on its own.
-    demo_instant = settings.DEMO_INSTANT_PAYMENT and request.headers.get("X-Client") == "mobile"
+    # The app opens eSewa and Khalti itself; a demo still skips payment for what it cannot open.
+    demo_instant = settings.DEMO_INSTANT_PAYMENT and payment in ("card", "fonepay") and request.headers.get("X-Client") == "mobile"
     if payment == "card" and not settings.DEMO_INSTANT_PAYMENT:
         return error(400, "validation_failed", "Card payments are not available.")
     if payment == "card" and not demo_instant:
@@ -256,7 +271,10 @@ def create_booking(request):
     if replay:
         return replay
 
-    via_gateway = payment in GATEWAY_METHODS and not demo_instant
+    splitting = body.get("split") is True
+    if splitting and (not user or payment not in split.METHODS or len(names) < 2):
+        return error(400, "validation_failed", "To split, sign in, add at least two travellers and choose eSewa or Khalti.")
+    via_gateway = splitting or (payment in GATEWAY_METHODS and not demo_instant)
 
     try:
         with transaction.atomic():
@@ -336,7 +354,11 @@ def create_booking(request):
             if total["amount"] != subtotal + fees:
                 return error(409, "price_changed", "The price changed. Review the new total and try again.")
 
+            hold_until = split.deadline(occurrence.departs_at) if splitting else None
+            if splitting and not hold_until:
+                return error(409, "too_close", "This trip leaves too soon to split the payment.")
             booking = Booking.objects.create(
+                hold_until=hold_until,
                 user=user,
                 occurrence=occurrence,
                 zone=zone,
@@ -368,6 +390,8 @@ def create_booking(request):
                 if not via_gateway:
                     Ticket.objects.create(booking=booking, passenger=passenger, occurrence=occurrence, seat_label=seat)
 
+            if splitting:
+                split.create_shares(booking, booking.passengers.all(), [p + f for p, f in zip(unit_prices, fee_list)])
             Occurrence.objects.filter(pk=occurrence.pk).update(seats_sold=F("seats_sold") + n)
             if zone:
                 InventoryZone.objects.filter(pk=zone.pk).update(seats_sold=F("seats_sold") + n)
@@ -379,8 +403,11 @@ def create_booking(request):
             return replay
         raise
 
+    if splitting:
+        return JsonResponse(_split_body(booking), status=201)
     if via_gateway:
         return _with_gateway(booking, 201)
+    notify([booking], "confirmed")
     return JsonResponse(booking.to_dict(), status=201)
 
 
@@ -431,6 +458,9 @@ def verify_payment(request):
     except gateways.GatewayError as e:
         return error(402, "payment_not_verified", str(e))
 
+    part = SharePayment.objects.select_related("share").filter(ref=ref).first()
+    if part:
+        return split.settle(part, paid_minor)
     booking = Booking.objects.filter(payment_ref=ref).first()
     if not booking:
         return error(404, "not_found", "No booking matches that payment.")
@@ -456,6 +486,7 @@ def _settle(booking, paid_minor):
             booking.paid_at = timezone.now()
             booking.save(update_fields=["status", "paid_at"])
             _issue_tickets(booking)
+            transaction.on_commit(lambda: notify([booking], "confirmed"))
     return JsonResponse(booking.to_dict())
 
 
@@ -485,6 +516,7 @@ def _recover_late_payment(booking):
             if zone:
                 InventoryZone.objects.filter(pk=zone.pk).update(seats_sold=F("seats_sold") + booking.passenger_count)
             _issue_tickets(booking)
+            transaction.on_commit(lambda: notify([booking], "confirmed"))
             return JsonResponse(booking.to_dict())
         if booking.status == "cancelled" and not booking.paid_at:
             booking.paid_at = timezone.now()  # cancelled + paid_at set = paid after expiry, refund due
@@ -552,15 +584,18 @@ def my_bookings(request):
     now = timezone.now()
     rows = list(
         Booking.objects.filter(user=user, status__in=["confirmed", "pending_payment"])
-        .select_related("occurrence", "zone")
-        .prefetch_related("passengers", "tickets__passenger")[:50]
+        .select_related("occurrence", "zone", "review")
+        .prefetch_related("passengers", "tickets__passenger", "shares")[:50]
     )
     rows.sort(key=lambda b: (b.departs_at is None or b.departs_at < now, b.departs_at or now))
     out = []
     for b in rows:
         d = b.to_dict()
         d["upcoming"] = bool(b.departs_at and b.departs_at >= now)
+        d["cancelledByOperator"] = rescue.is_disrupted(b)
         d["gateway"] = _open_payment(b)
+        d["shares"] = [s.to_dict() for s in b.shares.all()] if b.status == "pending_payment" else []
+        d["reviewed"] = hasattr(b, "review")
         out.append(d)
     return JsonResponse({"bookings": out})
 
@@ -576,6 +611,7 @@ def _apply_refund(booking, refund_id):
             if booking.zone_id:
                 InventoryZone.objects.filter(pk=booking.zone_id).update(seats_sold=F("seats_sold") - booking.passenger_count)
             booking.tickets.update(status="void")
+        transaction.on_commit(partial(alert_waitlist, booking.occurrence_id))
         booking.status = "refunded"
         booking.gateway_info = {**(booking.gateway_info or {}), "refundId": refund_id}
         booking.save(update_fields=["status", "gateway_info"])
@@ -670,3 +706,38 @@ def stripe_simulate(request):
             _handle_stripe_event({"type": "checkout.session.completed", "data": {"object": {"id": sid, "payment_status": "paid", "amount_total": booking.total_minor}}})
             return JsonResponse({"next": "home"})
     return JsonResponse({"next": "return"})
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+@throttle("rescue", limit=60, window=600)
+def booking_rescue(request, booking_id):
+    """GET: free replacement trips for a cancelled one. POST {occurrenceId}: move the booking there."""
+    user = optional_user(request)
+    if not user:
+        return error(401, "unauthorised", "Sign in to change your booking.")
+    booking = Booking.objects.filter(pk=booking_id, user=user).select_related("occurrence", "occurrence__service").first()
+    if not booking:
+        return error(404, "not_found", "No such booking.")
+    if request.method == "GET":
+        return JsonResponse(
+            {
+                "options": [
+                    {
+                        "occurrenceId": trip.id,
+                        "mode": trip.mode,
+                        "title": trip.service.title,
+                        "providerName": trip.service.provider.display_name,
+                        "departsAt": trip.departs_at.isoformat(),
+                    }
+                    for trip, *_ in rescue.options(booking)
+                ]
+            }
+        )
+    body = parse_body(request) or {}
+    try:
+        booking = rescue.rebook(booking.pk, str(body.get("occurrenceId", "")))
+    except rescue.RescueError as e:
+        return error(409, "cannot_rebook", str(e))
+    notify([booking], "rebooked")
+    return JsonResponse(booking.to_dict())

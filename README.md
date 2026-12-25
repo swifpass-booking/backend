@@ -19,7 +19,7 @@ Django 6 JSON API for Swiftpass: catalog search, seat maps, holds and carts, boo
 | `carts` | Seat holds, carts, cart items |
 | `bookings` | Bookings, passengers, tickets, gateways, payment reconcile |
 | `scanning` | Gate scan, redeem, scan history |
-| `adminapi` | Admin stats, users, occurrences, bookings |
+| `adminapi` | Super admin stats, users, companies, bookings; company dashboard |
 | `swiftpass` | Settings, root URLs, WSGI/ASGI |
 
 ## Endpoints
@@ -90,7 +90,7 @@ See `.env.example` for the full list.
 | `ADMIN_IDENTIFIER`, `ADMIN_PASSWORD` | Bootstrap first admin on boot |
 | `OSRM_BASE_URL` | Own OSRM server for bus routes |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CURRENCY` | Stripe test mode (see below). No key + `DJANGO_DEBUG=1` runs the local simulator. |
-| `DEMO_INSTANT_PAYMENT` | Local preview only: instant-confirm bookings, fake Khalti. Never in production. |
+| `DEMO_INSTANT_PAYMENT` | Local preview only: instant-confirm card (and mobile Fonepay) bookings, fake Khalti when no key is set; eSewa and Khalti use the gateway flow. Never in production. |
 
 ## Stripe (test mode)
 
@@ -140,3 +140,21 @@ docker compose up --build   # open http://localhost:8088
 Expects `../frontend` and `../models/agent-project` next to this directory. Agent settings live in `../models/agent-project/.env`.
 
 `render.yaml` holds the Render deploy config.
+
+## Email alerts
+
+Travellers get an email when a booking is confirmed, rebooked, cancelled by the operator, or running late
+(30+ minutes, from a real GPS fix). Ticket codes are never emailed. Locally, mail is caught by Mailpit at
+http://localhost:8025. For real delivery set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS=1`,
+`EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` and `DEFAULT_FROM_EMAIL` in `.env`.
+
+## Phones and HTTPS
+
+The camera and offline mode need HTTPS anywhere but `localhost`. From the project root:
+
+    mkcert -cert-file certs/cert.pem -key-file certs/key.pem localhost 127.0.0.1 <this computer's LAN IP>
+    cd backend && docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+
+Then open `https://<LAN IP>:8443`. Each device must trust mkcert's `rootCA.pem` (`mkcert -CAROOT`).
+Never copy `rootCA-key.pem` anywhere. Run at a venue, this server is the one record all gates share,
+so two gates cannot admit the same ticket, with or without internet.

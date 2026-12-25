@@ -158,6 +158,17 @@ def _staff_provider_ids(user_id):
     return [o.split(":", 1)[1] for o in objects]
 
 
+def operator_provider_ids(user_id):
+    """Ids of the providers this user runs as a company (operator_staff only: gate agents and platform admins are not listed)."""
+    body = {"type": "provider", "relation": "operator_staff", "user": _user(user_id)}
+    try:
+        objects = _request("POST", f"/stores/{store_id()}/list-objects", body).get("objects", [])
+    except AuthzError:
+        log.exception("OpenFGA list-objects failed; denying")
+        return []
+    return [o.split(":", 1)[1] for o in objects]
+
+
 def _write(writes=(), deletes=()):
     body = {}
     if writes:

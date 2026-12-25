@@ -136,7 +136,10 @@ def khalti_start(booking) -> dict:
 def khalti_check(pidx: str):
     """Lookup with Khalti; returns (status, total_minor)."""
     if _khalti_demo() and pidx.startswith("demo-"):
-        from .models import Booking
+        from .models import Booking, SharePayment
+        part = SharePayment.objects.select_related("share").filter(ref=pidx).first()
+        if part:
+            return "Completed", part.share.amount_minor
         b = Booking.objects.filter(payment_ref=pidx).first()
         return "Completed", b.total_minor if b else 0
     res = _http_json(f"{settings.KHALTI_BASE_URL}/epayment/lookup/", method="POST", headers=_khalti_headers(), body={"pidx": pidx})

@@ -66,6 +66,7 @@ class Booking(models.Model):
     # The redirect instructions sent to the browser, kept so a retry after a lost reply can send the traveller to the same payment.
     gateway_info = models.JSONField(null=True, blank=True, editable=False)
     paid_at = models.DateTimeField(null=True, blank=True)
+    hold_until = models.DateTimeField(null=True, blank=True)  # set only for split payments: the group's deadline
     created_via = models.CharField(max_length=10, default="web")
     # "<user id or anon>:<client Idempotency-Key>" — a retried POST returns the original booking.
     idempotency_key = models.CharField(max_length=140, unique=True, null=True, blank=True, editable=False)
@@ -101,6 +102,7 @@ class Booking(models.Model):
             # cancelled + paid_at set = the money arrived after the seats were released: it must be refunded by hand
             "refundDue": self.status == "cancelled" and self.paid_at is not None,
             "createdVia": self.created_via,
+            "payBy": self.hold_until.isoformat() if self.hold_until else None,
             "createdAt": self.created_at.isoformat(),
         }
 
@@ -174,3 +176,51 @@ class Ticket(models.Model):
 
     def __str__(self):
         return self.code
+
+
+def new_share_token():
+    return secrets.token_urlsafe(18)
+
+
+class Share(models.Model):
+    """One traveller's part of a split booking. The token is the link sent to that person."""
+
+    booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name="shares")
+    token = models.CharField(max_length=40, unique=True, default=new_share_token, editable=False)
+    name = models.CharField(max_length=255)
+    amount_minor = models.IntegerField()
+    order = models.PositiveSmallIntegerField(default=0)
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["order"]
+
+    def to_dict(self):
+        return {"token": self.token, "name": self.name, "amount": {"amount": self.amount_minor, "currency": "NPR"}, "paid": bool(self.paid_at)}
+
+
+class SharePayment(models.Model):
+    """Every gateway attempt for a share, so money from an earlier attempt is never lost."""
+
+    share = models.ForeignKey(Share, on_delete=models.CASCADE, related_name="payments")
+    method = models.CharField(max_length=10)
+    ref = models.CharField(max_length=100, unique=True)
+    gateway_info = models.JSONField()
+    paid_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Review(models.Model):
+    booking = models.OneToOneField(Booking, on_delete=models.CASCADE, related_name="review")
+    rating = models.PositiveSmallIntegerField()
+    comment = models.CharField(max_length=500, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def to_public_dict(self):
+        lead = self.booking.passengers.first()
+        return {
+            "name": lead.full_name.split()[0] if lead else "Traveller",  # first name only: this is public
+            "rating": self.rating,
+            "comment": self.comment,
+            "date": self.created_at.isoformat(),
+        }

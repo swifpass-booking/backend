@@ -392,8 +392,15 @@ class IdempotencyTests(Base):
         headers = {"HTTP_X_CLIENT": "mobile"} if instant else {}
         return self.post("/v1/bookings", {
             "offer": {"occurrenceId": "occ_1"}, "names": ["Asha Rai"], "phone": "9800000000",
-            "payment": "esewa", "total": {"amount": total, "currency": "NPR"}, **extra,
+            "payment": "fonepay" if instant else "esewa", "total": {"amount": total, "currency": "NPR"}, **extra,
         }, self.alice, HTTP_IDEMPOTENCY_KEY="k1", **headers)
+
+    def test_demo_mode_still_sends_the_app_to_esewa(self):
+        res = self.post("/v1/bookings", {
+            "offer": {"occurrenceId": "occ_1"}, "names": ["Asha Rai"], "phone": "9800000000",
+            "payment": "esewa", "total": {"amount": 105000, "currency": "NPR"},
+        }, self.alice, HTTP_X_CLIENT="mobile")
+        self.assertEqual((res.json()["status"], res.json()["gateway"]["provider"]), ("pending_payment", "esewa"))
 
     def test_same_key_same_order_replays_the_booking(self):
         self.assertEqual((self.send().status_code, self.send().status_code), (201, 200))

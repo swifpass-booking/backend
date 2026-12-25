@@ -5,8 +5,8 @@ from datetime import timedelta
 from django.db.models import Q
 from django.utils import timezone
 
-from . import gateways
-from .models import Booking
+from . import gateways, split
+from .models import Booking, SharePayment
 from .views import _settle
 
 log = logging.getLogger(__name__)
@@ -50,5 +50,18 @@ def reconcile(limit=50):
             continue
         if paid is not None:
             _settle(booking, paid)
+            settled += 1
+    attempts = SharePayment.objects.select_related("share").filter(paid_at__isnull=True, created_at__gte=since).order_by("-created_at")[:limit]
+    for attempt in attempts:
+        try:
+            paid = split.paid_minor_of(attempt)
+        except gateways.GatewayError as e:
+            log.warning("Could not check share payment %s: %s", attempt.ref, e)
+            errors += 1
+            if errors >= MAX_GATEWAY_ERRORS:
+                break
+            continue
+        if paid is not None:
+            split.settle(attempt, paid)
             settled += 1
     return settled
