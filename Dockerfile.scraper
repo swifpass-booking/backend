@@ -10,4 +10,4 @@ RUN pip install --no-cache-dir -r requirements.txt && scrapling install
 COPY . .
 # shortcut: runs as root because Chromium's system libraries are installed by `scrapling install`; drop to a user when this leaves a laptop.
 # One process per source so a slow site does not hold up the others (each runs its own browser).
-CMD ["sh", "-c", "for s in google sasto yeti,shree; do python manage.py mine_flights --sources $s --interval 900 & done; python manage.py mine_services --interval 900 & wait"]
+CMD ["sh", "-c", "for s in google sasto yeti,shree; do python manage.py mine_flights --sources $s --start 0 --days 8 --interval 900 & done; python manage.py sync_domestic_flights --interval 900 & python manage.py mine_services --interval 900 & wait"]

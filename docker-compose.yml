@@ -83,7 +83,10 @@ services:
       SWIFTPASS_API_BASE_URL: http://backend:8000/v1
       OLLAMA_HOST: http://host.docker.internal:11434  # local mode: Ollama on the host
       AGENT_CORS_ORIGINS: http://localhost:8088
+      SWIFTPASS_SESSION_DB: /app/data/sessions.db  # conversations survive a restart
       TRUSTED_PROXY_HOPS: "1"  # same: nginx appends the real client address to X-Forwarded-For
+    volumes:
+      - agentdata:/app/data
 
   # Live market data for the results page and the agent: `docker compose --profile scraper up -d scraper`.
   scraper:
@@ -131,3 +134,4 @@ services:
 
 volumes:
   pgdata:
+  agentdata:

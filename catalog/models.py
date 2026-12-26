@@ -75,6 +75,7 @@ class Occurrence(models.Model):
         ("scheduled", "Scheduled"),
         ("cancelled", "Cancelled"),
         ("completed", "Completed"),
+        ("unlisted", "Not listed by the airline"),
     ]
 
     id = models.CharField(primary_key=True, max_length=32)

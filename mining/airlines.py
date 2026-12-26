@@ -142,7 +142,11 @@ def scrape_sasto(origin: str, dest: str, day: date) -> list[dict]:
         page.wait_for_load_state("domcontentloaded")
         page.wait_for_timeout(9000)
 
-    return parse_sasto(_browse("https://www.sastoticket.com", act))
+    for _ in range(3):  # the results page often comes back half-loaded (no rows); a real empty day costs two extra tries
+        rows = parse_sasto(_browse("https://www.sastoticket.com", act))
+        if rows:
+            break
+    return rows
 
 
 AIRLINES = {"yeti": scrape_yeti, "shree": scrape_shree, "sasto": scrape_sasto}

@@ -339,3 +339,82 @@ class CommonsPhotoTests(TestCase):
         self.assertEqual((url, credit), ("https://u/x.jpg", "A & B · CC BY-SA 4.0"))
         self.assertEqual(commons.pick("Boudhanath Stupa", [file("File:Street in Kathmandu.jpg")]), ("", ""))
         self.assertEqual(commons.pick("Boudhanath Stupa", [file("File:Boudhanath.svg", "image/svg+xml")]), ("", ""))
+
+
+class SyncDomesticFlightsTests(TestCase):
+    def test_times_and_fares_follow_the_scrape(self):
+        from datetime import datetime
+
+        from django.core.management import call_command
+
+        from catalog.management.commands.seed_real_data import KTM_TZ
+        from catalog.models import Occurrence, Place, Provider, Service
+
+        day = timezone.now().astimezone(KTM_TZ).date() + timedelta(days=2)
+        ktm, jkr = (Place.objects.create(id=f"plc_{c}", kind="airport", code=c.upper(), name=c, city=c, country="NP",
+                                         timezone="Asia/Kathmandu") for c in ("ktm", "jkr"))
+        buddha = Provider.objects.create(id="prv_buddha", legal_name="Buddha Air", display_name="Buddha Air", adapter_key="x")
+        svc = Service.objects.create(id="s1", provider=buddha, mode="air", title="t", origin_place=ktm, dest_place=jkr)
+        for oid, hour in (("kept", 12), ("gone", 8)):
+            occ = Occurrence.objects.create(id=oid, service=svc, mode="air", base_price_minor=790000, capacity=68,
+                                            departs_at=datetime(day.year, day.month, day.day, hour, tzinfo=KTM_TZ))
+            occ.zones.create(id="z" + oid, code="ECON", label="Economy", price_minor=790000, capacity=68)
+        for airline, depart, source, price in (("Buddha Air", "12:00 PM", "sasto", 6110), ("Yeti Airlines", "9:00 AM", "sasto", 6110),
+                                               ("Yeti Airlines", "9:00 AM", "yeti", 6200)):
+            ScrapedFlight.objects.create(origin="KTM", destination="JKR", travel_date=day, airline=airline, depart_time=depart,
+                                         arrive_time="12:25 PM" if depart == "12:00 PM" else "9:25 AM", stops="Nonstop",
+                                         price=price, source=source)
+        for _ in range(2):  # a second run changes nothing
+            call_command("sync_domestic_flights", verbosity=0, stdout=__import__("io").StringIO())
+        listed = Occurrence.objects.filter(status="scheduled").order_by("departs_at")
+        self.assertEqual([(o.departs_at.astimezone(KTM_TZ).hour, o.base_price_minor) for o in listed], [(9, 620000), (12, 611000)])
+        self.assertEqual(Occurrence.objects.get(id="gone").status, "unlisted")
+        self.assertEqual(Occurrence.objects.get(id="kept").zones.get().price_minor, 611000)
+
+
+class SyncIntlAndBusTests(TestCase):
+    def setUp(self):
+        from catalog.management.commands.seed_real_data import KTM_TZ
+
+        self.day = timezone.now().astimezone(KTM_TZ).date() + timedelta(days=2)
+
+    def test_international_fare_and_arrival_from_duration(self):
+        import io
+
+        from django.core.management import call_command
+
+        from catalog.models import Occurrence, Place
+
+        for code, country, tz in (("KTM", "NP", "Asia/Kathmandu"), ("DXB", "AE", "Asia/Dubai")):
+            Place.objects.create(id=code, kind="airport", code=code, name=code, city=code, country=country, timezone=tz)
+        ScrapedFlight.objects.create(origin="KTM", destination="DXB", travel_date=self.day, airline="flydubai", depart_time="9:00 PM",
+                                     arrive_time="11:45 PM", duration="4 hr 30 min", stops="Nonstop", price=36000, source="sasto")
+        call_command("sync_domestic_flights", intl=True, stdout=io.StringIO())
+        occ = Occurrence.objects.get()
+        self.assertEqual((occ.base_price_minor, occ.capacity, occ.arrives_at - occ.departs_at), (3600000, 180, timedelta(hours=4, minutes=30)))
+
+    def test_buses_follow_the_scrape(self):
+        import io
+        from datetime import datetime
+
+        from django.core.management import call_command
+
+        from catalog.management.commands.seed_real_data import KTM_TZ
+        from catalog.models import Occurrence, Place, Provider, Service
+
+        from .models import ScrapedBus
+
+        a, b = (Place.objects.create(id=c, kind="bus_park", name=c, city=c, country="NP", timezone="Asia/Kathmandu")
+                for c in ("Kathmandu", "Pokhara"))
+        old = Provider.objects.create(id="prv_old", legal_name="Old", display_name="Old", adapter_key="x")
+        svc = Service.objects.create(id="s1", provider=old, mode="bus", title="t", origin_place=a, dest_place=b)
+        Occurrence.objects.create(id="seeded", service=svc, mode="bus", base_price_minor=1, capacity=30,
+                                  departs_at=datetime(self.day.year, self.day.month, self.day.day, 7, tzinfo=KTM_TZ))
+        ScrapedBus.objects.create(origin="Kathmandu", destination="Pokhara", travel_date=self.day, operator="Dhaulagiri EV",
+                                  bus_type="Hiace", depart_time="06:15 AM", duration="7 hr", price=940, seats_available=15)
+        for _ in range(2):  # a second run changes nothing
+            call_command("sync_buses", stdout=io.StringIO())
+        occ = Occurrence.objects.get(status="scheduled")
+        self.assertEqual((occ.base_price_minor, occ.capacity, occ.zones.get().price_minor), (94000, 15, 94000))
+        self.assertEqual(occ.arrives_at - occ.departs_at, timedelta(hours=7))
+        self.assertEqual(Occurrence.objects.get(id="seeded").status, "unlisted")
