@@ -21,7 +21,7 @@ services:
   mail:
     image: axllent/mailpit:latest
     ports:
-      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
 
   openfga-migrate:
     image: openfga/openfga:v1.8.4
