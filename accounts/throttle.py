@@ -21,14 +21,15 @@ def client_ip(request):
     return request.META.get("REMOTE_ADDR", "unknown")
 
 
-def throttle(scope, limit, window, key_func=None):
+def throttle(scope, limit, window, key_func=None, per_ip=True):
     """Fixed-window rate limit per client IP (plus key_func(request) if given).
+    per_ip=False counts on key_func alone, so changing address does not buy more guesses.
     Counters live in the database, so every worker shares them and each bump is one atomic UPDATE."""
 
     def decorator(view):
         @functools.wraps(view)
         def wrapped(request, *args, **kwargs):
-            parts = [scope, client_ip(request)]
+            parts = [scope, client_ip(request)] if per_ip else [scope]
             if key_func:
                 extra = key_func(request)
                 if extra:

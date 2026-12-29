@@ -143,13 +143,17 @@ def staff_provider_ids(user_id):
 
 
 def _staff_provider_ids(user_id):
-    ids = _all_provider_ids()
-    body = {
-        "type": "provider",
-        "relation": "staff",
-        "user": _user(user_id),
-        "contextual_tuples": {"tuple_keys": _provider_tuples(ids)},
-    }
+    # Not list-objects on "staff": that needs one contextual tuple per provider, and OpenFGA rejects more than 100.
+    if is_admin(user_id):
+        return _all_provider_ids()
+    ids = set()
+    for relation in STAFF_RELATIONS:
+        ids.update(_direct_provider_ids(user_id, relation))
+    return sorted(ids)
+
+
+def _direct_provider_ids(user_id, relation):
+    body = {"type": "provider", "relation": relation, "user": _user(user_id)}
     try:
         objects = _request("POST", f"/stores/{store_id()}/list-objects", body).get("objects", [])
     except AuthzError:
@@ -160,13 +164,7 @@ def _staff_provider_ids(user_id):
 
 def operator_provider_ids(user_id):
     """Ids of the providers this user runs as a company (operator_staff only: gate agents and platform admins are not listed)."""
-    body = {"type": "provider", "relation": "operator_staff", "user": _user(user_id)}
-    try:
-        objects = _request("POST", f"/stores/{store_id()}/list-objects", body).get("objects", [])
-    except AuthzError:
-        log.exception("OpenFGA list-objects failed; denying")
-        return []
-    return [o.split(":", 1)[1] for o in objects]
+    return _direct_provider_ids(user_id, "operator_staff")
 
 
 def _write(writes=(), deletes=()):

@@ -1,13 +1,18 @@
 import functools
+import logging
 import re
+import time
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
 from django.db import IntegrityError
 from django.db.models import Q
 from django.db.models import F
 from django.http import JsonResponse
+from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
@@ -17,6 +22,8 @@ from . import authz
 from .jwt import clear_session_cookie, decode_user, issue_token, request_token, set_session_cookie
 from .models import User
 from .throttle import throttle
+
+log = logging.getLogger(__name__)
 
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 PHONE_RE = re.compile(r"^\+?\d{7,15}$")
@@ -157,6 +164,63 @@ def login(request):
     user = User.objects.filter(Q(email__iexact=identifier) | Q(phone_e164=identifier)).first()
     if not user or not user.check_password(password):
         return error(401, "unauthorised", "Incorrect email/phone or password.")
+
+    token = issue_token(user)
+    return set_session_cookie(JsonResponse({"token": token, "user": user.to_public_dict()}), token)
+
+
+RESET_WINDOW = 600  # a code works for 10 to 20 minutes
+
+
+def _reset_code(user, bucket):
+    """Derived, so nothing is stored. It stops working once the password (or token_version) changes."""
+    digest = salted_hmac("password-reset", f"{user.id}:{user.password_hash}:{user.token_version}:{bucket}",
+                         secret=settings.JWT_SECRET, algorithm="sha256").digest()
+    return f"{int.from_bytes(digest[:8], 'big') % 1_000_000:06d}"
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@throttle("forgot-ip", limit=10, window=3600)
+@throttle("forgot-id", limit=3, window=900, key_func=_login_key, per_ip=False)
+def forgot_password(request):
+    """Emails a reset code. The answer is the same whether or not the account exists."""
+    identifier = (parse_body(request) or {}).get("identifier")
+    identifier = identifier.strip().lower() if isinstance(identifier, str) else ""
+    if not is_valid_email(identifier):
+        return error(400, "validation_failed", "Enter the email of your account.")
+    user = User.objects.filter(email__iexact=identifier).first()
+    if user:
+        code = _reset_code(user, int(time.time() // RESET_WINDOW))
+        try:
+            send_mail("Your Swiftpass password code",
+                      f"Your code is {code}. It works for 10 minutes.\n\nIf you did not ask for it, ignore this email.",
+                      None, [user.email])
+        except Exception:  # an error here would show which emails have accounts
+            log.exception("Could not send the password reset email")
+    return JsonResponse({"ok": True})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@throttle("reset-ip", limit=30, window=900)
+@throttle("reset-id", limit=5, window=900, key_func=_login_key, per_ip=False)
+def reset_password(request):
+    body = parse_body(request) or {}
+    identifier, code, password = (body.get(k) if isinstance(body.get(k), str) else "" for k in ("identifier", "code", "password"))
+    user = User.objects.filter(email__iexact=identifier.strip()).first() if identifier.strip() else None
+    now = int(time.time() // RESET_WINDOW)
+    if not user or not any(constant_time_compare(code.strip(), _reset_code(user, b)) for b in (now, now - 1)):
+        return error(400, "validation_failed", "That code is wrong or has expired.")
+    if len(password) < 8:
+        return error(400, "validation_failed", "Password must be at least 8 characters.")
+    try:
+        validate_password(password, user=user)
+    except ValidationError as e:
+        return error(400, "validation_failed", " ".join(e.messages))
+    user.set_password(password)
+    user.token_version += 1  # signs out every other device
+    user.save(update_fields=["password_hash", "token_version"])
 
     token = issue_token(user)
     return set_session_cookie(JsonResponse({"token": token, "user": user.to_public_dict()}), token)
