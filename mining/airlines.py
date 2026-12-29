@@ -5,6 +5,7 @@ the parser tests pin them. No captcha is solved: the sites' own invisible checks
 page that does not pass just yields no rows. Buddha Air's own site hides fares behind a login, so its flights come via `sasto` (resale price, not Buddha's own).
 """
 import json
+import os
 import re
 from datetime import date
 
@@ -94,6 +95,22 @@ def _browse(url, action):
     return StealthyFetcher.fetch(url, headless=True, network_idle=True, page_action=action).html_content
 
 
+def _obscura(url, action):
+    """Same as _browse, on a running `obscura serve` (OBSCURA_CDP is its address)."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.connect_over_cdp(os.environ["OBSCURA_CDP"])
+        try:
+            page = browser.new_context().new_page()
+            page.goto(url, wait_until="load", timeout=60000)
+            action(page)
+            page.wait_for_selector(".list-group-item[data-filter-price]", state="attached", timeout=30000)
+            return page.content()
+        finally:
+            browser.close()
+
+
 def scrape_yeti(origin: str, dest: str, day: date) -> list[dict]:
     def act(page):
         page.wait_for_timeout(4000)  # lets the page's own bot check finish before submitting
@@ -142,11 +159,21 @@ def scrape_sasto(origin: str, dest: str, day: date) -> list[dict]:
         page.wait_for_load_state("domcontentloaded")
         page.wait_for_timeout(9000)
 
-    for _ in range(3):  # the results page often comes back half-loaded (no rows); a real empty day costs two extra tries
-        rows = parse_sasto(_browse("https://www.sastoticket.com", act))
+    # Only Sasto works on Obscura: Yeti and Shree return no rows there. Chromium stays as the retry.
+    first = _obscura if os.environ.get("OBSCURA_CDP") else _browse
+    error = None
+    for browse in (first, _browse, _browse):  # the results page often comes back half-loaded; an empty day costs two extra tries
+        try:
+            rows = parse_sasto(browse("https://www.sastoticket.com", act))
+        except Exception as e:  # Obscura down or page still navigating: the next try covers it
+            error = e
+            continue
         if rows:
-            break
-    return rows
+            return rows
+        error = None
+    if error:
+        raise error
+    return []
 
 
 AIRLINES = {"yeti": scrape_yeti, "shree": scrape_shree, "sasto": scrape_sasto}

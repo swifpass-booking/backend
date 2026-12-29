@@ -1,7 +1,9 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 from django.core.management.base import BaseCommand
+from django.db import connection
 from django.utils import timezone
 
 from mining.airlines import AIRLINES
@@ -29,13 +31,13 @@ class Command(BaseCommand):
     def handle(self, *a, routes, days, start, currency, interval, pause, sources, skip_fresh=0, **kw):
         want = [x.strip() for x in sources.split(",")]
         pairs = [r.strip().upper().split("-") for r in routes.split(",") if r.strip()]
-        while True:
-            for o, d in pairs:
-                for n in range(start, start + days):
-                    day = date.today() + timedelta(days=n)
-                    for src in want:
-                        if src in ("yeti", "shree") and not (o in NEPAL and d in NEPAL):
-                            continue  # those two airlines sell domestic only
+        def run(src):  # one thread per source: a slow site does not hold up the others
+            try:
+                for o, d in pairs:
+                    if src in ("yeti", "shree") and not (o in NEPAL and d in NEPAL):
+                        continue  # those two airlines sell domestic only
+                    for n in range(start, start + days):
+                        day = date.today() + timedelta(days=n)
                         if skip_fresh and ScrapedFlight.objects.filter(
                                 origin=o, destination=d, travel_date=day, source="google_flights" if src == "google" else src,
                                 scraped_at__gte=timezone.now() - timedelta(hours=skip_fresh)).exists():
@@ -47,10 +49,16 @@ class Command(BaseCommand):
                             continue
                         rows = [{"source": "google_flights", **r} for r in rows] if src == "google" else rows
                         ScrapedFlight.objects.bulk_create(
-                            [ScrapedFlight(origin=o, destination=d, travel_date=day, currency="NPR" if src != "google" else currency, **r)
-                             for r in rows])
+                            [ScrapedFlight(origin=o, destination=d, travel_date=day,
+                                           currency="NPR" if src != "google" else currency, **r) for r in rows])
                         self.stdout.write(f"{src} {o}-{d} {day}: {len(rows)} flights")
                         time.sleep(pause)
+            finally:
+                connection.close()  # each thread opens its own
+
+        while True:
+            with ThreadPoolExecutor(max_workers=len(want)) as pool:
+                list(pool.map(run, want))  # list() re-raises a thread's error
             if not interval:
                 return
             time.sleep(interval)
