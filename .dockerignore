@@ -7,3 +7,4 @@ db.sqlite3*
 staticfiles
 legacy_node_server
 .env
+deploy/.env

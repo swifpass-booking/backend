@@ -1,0 +1,121 @@
+# Production stack for the Proxmox VM. Standalone: do NOT combine with ../docker-compose.yml (that is a demo preview).
+# Needs ../frontend and ../models cloned next to this repo, and deploy/.env (copy deploy/env.example).
+# No ports are published: the only way in is the Cloudflare Tunnel, which also provides HTTPS.
+name: swiftpass
+
+x-django: &django
+  DATABASE_URL: postgres://swiftpass:${POSTGRES_PASSWORD:?}@db:5432/swiftpass
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?}
+  JWT_SECRET: ${JWT_SECRET:?}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: swiftpass
+      POSTGRES_USER: swiftpass
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U swiftpass"]
+      interval: 3s
+      retries: 20
+
+  openfga-migrate:
+    image: openfga/openfga:v1.8.4
+    command: migrate
+    environment: &fga-db
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://swiftpass:${POSTGRES_PASSWORD:?}@db:5432/swiftpass?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+
+  openfga:
+    image: openfga/openfga:v1.8.4
+    command: run
+    restart: unless-stopped
+    environment:
+      <<: *fga-db
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_API_TOKEN:?}
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+
+  backend:
+    build: ..
+    restart: unless-stopped
+    env_file: .env  # optional settings: payments, mail, admin bootstrap
+    environment:
+      <<: *django
+      DJANGO_DEBUG: "0"
+      DJANGO_ALLOWED_HOSTS: backend,${DOMAIN:?}
+      CSRF_TRUSTED_ORIGINS: https://${DOMAIN:?}
+      FRONTEND_BASE_URL: https://${DOMAIN:?}
+      DJANGO_SSL_REDIRECT: "0"  # Cloudflare terminates TLS; the frontend's nginx reports plain http
+      TRUSTED_PROXY_HOPS: "2"   # Cloudflare, then the frontend's nginx
+      OPENFGA_API_URL: http://openfga:8080
+      OPENFGA_API_TOKEN: ${OPENFGA_API_TOKEN:?}
+    depends_on:
+      db:
+        condition: service_healthy
+      openfga:
+        condition: service_started
+
+  agent:
+    build: ../../models/agent-project
+    restart: unless-stopped
+    environment:
+      SWIFTPASS_AI_MODE: local           # LLM on the Ollama container
+      SWIFTPASS_LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
+      OLLAMA_HOST: ${OLLAMA_HOST:?}
+      SWIFTPASS_SPEECH_ENGINE: groq      # speech-to-text stays hosted (no torch in the image)
+      GROQ_API_KEY: ${GROQ_API_KEY:?}
+      SWIFTPASS_API_BASE_URL: http://backend:8000/v1
+      AGENT_CORS_ORIGINS: https://${DOMAIN:?}
+      SWIFTPASS_SESSION_DB: /app/data/sessions.db
+      TRUSTED_PROXY_HOPS: "2"
+    volumes:
+      - agentdata:/app/data
+    depends_on: [backend]
+
+  frontend:
+    build: ../../frontend
+    restart: unless-stopped
+    depends_on: [backend, agent]
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?}
+    depends_on: [frontend]
+
+  poi-refresh:
+    build:
+      context: ..
+      dockerfile: Dockerfile.scraper
+    command: python manage.py refresh_pois --interval 604800
+    restart: unless-stopped
+    env_file: .env
+    environment: *django
+    depends_on: [backend]
+
+  # Live market data: add COMPOSE_PROFILES=scraper to deploy/.env
+  scraper:
+    profiles: ["scraper"]
+    build:
+      context: ..
+      dockerfile: Dockerfile.scraper
+    restart: unless-stopped
+    env_file: .env
+    environment: *django
+    depends_on: [backend]
+
+volumes:
+  pgdata:
+  agentdata:
